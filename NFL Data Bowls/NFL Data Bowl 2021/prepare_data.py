@@ -123,6 +123,20 @@ def off_personnel(tracking_info_df, game_id, play_id):
     position_string = ol_string + position_string 
     return position_string
 
+def offense_type(personnel) :
+    offense_type = ''
+
+    if '6 OL' in personnel:
+        offense_type += 'Jumbo '
+    
+    # Get number of RB and # of TE
+    num_rb = int(re.search(r'(\d+) RB', personnel).group(1)) if re.search(r'(\d+) RB', personnel) else 0
+    num_te = int(re.search(r'(\d+) TE', personnel).group(1)) if re.search(r'(\d+) TE', personnel) else 0
+
+    offense_type += f"{num_rb}{num_te} personnel"
+    return offense_type
+
+
 def num_pass_rushers(tracking_info_df, game_id, play_id):
     sample_play = get_tracking_info(tracking_info_df, game_id, play_id)
     line_of_scrimmage_location = sample_play.loc[(sample_play['team'] == 'football') & (sample_play['frameId'] == 1), 'x'].iloc[0]
@@ -146,11 +160,11 @@ def num_pass_rushers(tracking_info_df, game_id, play_id):
 def defense_type(personnel) :
     
     if '4 DB' in personnel:
-        return 'Base'
+        return 'Base Package'
     elif '5 DB' in personnel:
-        return 'Nickel'
+        return 'Nickel Package'
     elif '6 DB' in personnel:
-        return 'Dime'
+        return 'Dime Package'
     else:
         return 'Other'
     
@@ -201,9 +215,12 @@ def clean_play_info(play_info_df, game_info_df, tracking_info_df):
     play_info_df['personnelD'] = play_info_df.apply(lambda x: def_personnel(x['gameId'], x['playId']) if pd.isna(x['personnelD']) else x['personnelD'], axis=1)
     #play_info_df['numberOfPassRushers'] = play_info_df.apply(lambda x: num_pass_rushers(tracking_info_df, x['gameId'], x['playId']) if pd.isna(x['numberOfPassRushers']) else x['numberOfPassRushers'], axis=1)
 
+    # Add offense type based on personnelO
+    play_info_df['personnelO_short'] = play_info_df.apply(lambda x: offense_type(x['personnelO']), axis=1)
+
     # Add defense type based on personnelD and remove plays with 'Other' defense type for now (can analyze separately later)
-    play_info_df['defense_type'] = play_info_df.apply(lambda x: defense_type(x['personnelD']), axis=1)
-    play_info_df = play_info_df[play_info_df['defense_type'] != 'Other']
+    play_info_df['personnelD_short'] = play_info_df.apply(lambda x: defense_type(x['personnelD']), axis=1)
+    play_info_df = play_info_df[play_info_df['personnelD_short'] != 'Other']
     
     # Include game-level information in play_info_df by merging with game_info_df on 'gameId'
     play_info_df = pd.merge(play_info_df, game_info_df, on='gameId', how='left')
