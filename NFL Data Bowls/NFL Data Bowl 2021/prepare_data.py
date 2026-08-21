@@ -51,10 +51,10 @@ def load_data(use_cleaned_file, data_types):
     return data_frames
 
 # General functions: retrieve data for specific game and play
-def get_tracking_info(tracking_info_df, game_id, play_id):
+def get_tracking_info(game_id, play_id,tracking_info_df):
     return tracking_info_df[(tracking_info_df['gameId'] == game_id) & (tracking_info_df['playId'] == play_id)]
 
-def get_play_description(play_info_df, game_id, play_id):
+def get_play_description(game_id, play_id,play_info_df):
     return play_info_df[(play_info_df['gameId'] == game_id) & 
                         (play_info_df['playId'] == play_id)]['playDescription'].values[0]
 
@@ -91,9 +91,9 @@ def simplify_position(position):
     else:
         return position
 
-def def_personnel(tracking_info_df, game_id, play_id):
+def def_personnel(game_id, play_id, tracking_info_df):
 
-    sample_play = get_tracking_info(tracking_info_df, game_id, play_id)
+    sample_play = get_tracking_info(game_id, play_id, tracking_info_df)
 
     # Convert all defensive positions to DB or LB
     start_of_play_frame = sample_play[sample_play['frameId']==1]
@@ -109,8 +109,8 @@ def def_personnel(tracking_info_df, game_id, play_id):
     position_string = f"{11 - sum(position_counts.values())} DL, " + position_string 
     return position_string
 
-def off_personnel(tracking_info_df, game_id, play_id):
-    sample_play = get_tracking_info(tracking_info_df, game_id, play_id)
+def off_personnel(game_id, play_id, tracking_info_df):
+    sample_play = get_tracking_info(game_id, play_id, tracking_info_df)
     tmp = (sample_play[['position','nflId']]).drop_duplicates()
 
     position_counts = Counter(tmp[tmp['position'].isin(['RB','TE','WR'])]['position'])
@@ -137,8 +137,8 @@ def offense_type(personnel) :
     return offense_type
 
 
-def num_pass_rushers(tracking_info_df, game_id, play_id):
-    sample_play = get_tracking_info(tracking_info_df, game_id, play_id)
+def num_pass_rushers(game_id, play_id, tracking_info_df):
+    sample_play = get_tracking_info(game_id, play_id, tracking_info_df)
     line_of_scrimmage_location = sample_play.loc[(sample_play['team'] == 'football') & (sample_play['frameId'] == 1), 'x'].iloc[0]
 
     qb_event_frame = sample_play[sample_play['event'].isin(['pass_forward','qb_sack','qb_strip_sack','run'])]
@@ -211,9 +211,9 @@ def clean_play_info(play_info_df, game_info_df, tracking_info_df):
     play_info_df['gameClock'] = play_info_df['playDescription'].str.extract(r'(\d+:\d+)') + ':00'
 
     # Add personnel decisions as needed
-    play_info_df['personnelO'] = play_info_df.apply(lambda x: off_personnel(x['gameId'], x['playId']) if pd.isna(x['personnelO']) else x['personnelO'], axis=1)
-    play_info_df['personnelD'] = play_info_df.apply(lambda x: def_personnel(x['gameId'], x['playId']) if pd.isna(x['personnelD']) else x['personnelD'], axis=1)
-    #play_info_df['numberOfPassRushers'] = play_info_df.apply(lambda x: num_pass_rushers(tracking_info_df, x['gameId'], x['playId']) if pd.isna(x['numberOfPassRushers']) else x['numberOfPassRushers'], axis=1)
+    play_info_df['personnelO'] = play_info_df.apply(lambda x: off_personnel(x['gameId'], x['playId'], tracking_info_df) if pd.isna(x['personnelO']) else x['personnelO'], axis=1)
+    play_info_df['personnelD'] = play_info_df.apply(lambda x: def_personnel(x['gameId'], x['playId'], tracking_info_df) if pd.isna(x['personnelD']) else x['personnelD'], axis=1)
+    #play_info_df['numberOfPassRushers'] = play_info_df.apply(lambda x: num_pass_rushers(x['gameId'], x['playId'], tracking_info_df) if pd.isna(x['numberOfPassRushers']) else x['numberOfPassRushers'], axis=1)
 
     # Add offense type based on personnelO
     play_info_df['personnelO_short'] = play_info_df.apply(lambda x: offense_type(x['personnelO']), axis=1)
@@ -237,70 +237,267 @@ def clean_play_info(play_info_df, game_info_df, tracking_info_df):
     play_info_df = play_info_df.drop_duplicates()   
     return play_info_df
 
+def canonicalize_ball_snap(
+    tracking_info_df,
+    preferred_snap_frame=11,
+    exclude_frame_one=True
+):
+    """
+    Select one canonical ball-snap frame per (gameId, playId).
+
+    Rule:
+      1. Prefer frame 11 whenever at least one non-football row is labeled ball_snap.
+      2. Otherwise, choose the frame with the most non-football ball_snap labels.
+      3. Break a count tie by choosing the earlier frame.
+      4. Optionally drop plays whose chosen snap frame is 1.
+
+    Returns
+    -------
+    cleaned_tracking : DataFrame
+        Original tracking data with one standardized ball_snap frame per play.
+    snap_frames : DataFrame
+        Audit table containing the selected snap frame and supporting count.
+    """
+
+    # Football often does not receive the event label, so do not use it
+    # to determine candidate snap-frame counts.
+    snap_counts = (
+        tracking_info_df
+        .loc[
+            (tracking_info_df["event"] == "ball_snap") &
+            (tracking_info_df["team"] != "football"),
+            ["gameId", "playId", "frameId"]
+        ]
+        .groupby(["gameId", "playId", "frameId"])
+        .size()
+        .rename("n_ball_snap_rows")
+        .reset_index()
+    )
+
+    # Select one frame per play:
+    # frame 11 > largest event count > earliest frame
+    snap_frames = (
+        snap_counts
+        .assign(
+            is_preferred_frame=lambda d: (
+                d["frameId"] == preferred_snap_frame
+            )
+        )
+        .sort_values(
+            [
+                "gameId",
+                "playId",
+                "is_preferred_frame",
+                "n_ball_snap_rows",
+                "frameId"
+            ],
+            ascending=[
+                True,
+                True,
+                False,
+                False,
+                True
+            ]
+        )
+        .drop_duplicates(["gameId", "playId"], keep="first")
+        .rename(columns={"frameId": "snapFrameId"})
+        .drop(columns="is_preferred_frame")
+        .reset_index(drop=True)
+    )
+
+    # Drop plays whose best available snap frame is frame 1.
+    if exclude_frame_one:
+        snap_frames = snap_frames.loc[
+            snap_frames["snapFrameId"] != 1
+        ].copy()
+
+    # Retain only plays with an accepted canonical snap frame.
+    cleaned_tracking = tracking_info_df.merge(
+        snap_frames[["gameId", "playId", "snapFrameId"]],
+        on=["gameId", "playId"],
+        how="inner"
+    ).copy()
+
+    # Remove all original ball_snap labels, including labels at
+    # non-canonical candidate frames.
+    cleaned_tracking.loc[
+        cleaned_tracking["event"].eq("ball_snap"),
+        "event"
+    ] = np.nan
+
+    # Assign ball_snap to every row at the chosen frame:
+    # football, offense, and defense all receive the same canonical label.
+    cleaned_tracking.loc[
+        cleaned_tracking["frameId"].eq(cleaned_tracking["snapFrameId"]),
+        "event"
+    ] = "ball_snap"
+
+    cleaned_tracking = cleaned_tracking.drop(columns="snapFrameId")
+
+    return cleaned_tracking, snap_frames
+
 def clean_tracking_info(tracking_info_df, play_info_df):
     """
-    Clean the tracking_info DataFrame by filling missing values and standardizing positions.
-
-    Parameters:
-    - tracking_info_df (pd.DataFrame): The tracking_info DataFrame to be cleaned.
-    - play_info_df (pd.DataFrame): The play_info DataFrame containing play-level information.
-
-    Returns:
-    - pd.DataFrame: Cleaned tracking_info DataFrame.
+    Clean tracking data, standardize events, and assign one canonical
+    ball-snap frame per play.
     """
-       # Only keep plays that are in play_info_df (both gameId and playId must match)
-    tracking_info_df = tracking_info_df[tracking_info_df.set_index(['gameId','playId']).\
-                                        index.isin(play_info_df.set_index(['gameId','playId']).index)]
 
-    # In the event column, replace all event that are not the following with NA:
-    # qb_strip_sack, qb_sack, fumble, pass_shovel, run, ball_snap, pass_forward
+    tracking_info_df = tracking_info_df.copy()
 
-    valid_events = ['qb_strip_sack', 'qb_sack', 'pass_shovel', 'run', 'ball_snap', 'pass_forward']
-    tracking_info_df['event'] = tracking_info_df['event'].where(tracking_info_df['event'].isin(valid_events), other=np.nan)
+    # Keep only plays present in play_info_df.
+    valid_play_index = play_info_df.set_index(
+        ["gameId", "playId"]
+    ).index
 
-    all_events_df = tracking_info_df[tracking_info_df['event'].notna()][['event','gameId','playId']]\
-        .drop_duplicates().groupby(['playId','gameId'])['event'].agg(', '.join).reset_index()
+    tracking_info_df = tracking_info_df.loc[
+        tracking_info_df.set_index(["gameId", "playId"]).index.isin(
+            valid_play_index
+        )
+    ].copy()
+
+    # Mark final frame of each retained play.
+    is_last_frame = (
+        tracking_info_df.groupby(["gameId", "playId"])["frameId"]
+        .transform("max")
+        .eq(tracking_info_df["frameId"])
+    )
+
+    tracking_info_df.loc[is_last_frame, "event"] = "end"
 
 
-    # Only keep the following event sequences:
-    # 'ball_snap, pass_forward'
-    # 'ball_snap, qb_sack'
-    # 'ball_snap, pass_shovel'
-    # 'ball_snap, qb_strip_sack'
-    relevant_plays_df = all_events_df[all_events_df['event'].isin(['ball_snap, pass_forward', 
-                                                                'ball_snap, qb_sack',
-                                                                'ball_snap, pass_shovel', 
-                                                                'ball_snap, qb_strip_sack'])]
+    # Retain only the events used in the analysis.
+    valid_events = [
+        "qb_strip_sack",
+        "qb_sack",
+        "pass_shovel",
+        "run",
+        "ball_snap",
+        "pass_forward"
+    ]
 
-    tracking_info_df = pd.merge(tracking_info_df, 
-                                relevant_plays_df[['gameId','playId']], 
-                                on=['gameId','playId'], how='inner')
+    tracking_info_df["event"] = tracking_info_df["event"].where(
+        tracking_info_df["event"].isin(valid_events),
+        other=np.nan
+    )
 
-    # replace pass_forward, qb_sack, pass_shovel, qb_strip_sack with pass_event
-    tracking_info_df['event'] = tracking_info_df['event'].replace({
-        'pass_forward': 'pass_event',
-        'qb_sack': 'pass_event',
-        'pass_shovel': 'pass_event',
-        'qb_strip_sack': 'pass_event'
+    # Filter to plays that have at least one DEFENSIVE_POSITIONS player present at some frame AND one OFFENSIVE_POSITIONS player present at some frame.
+    valid_plays = (
+        tracking_info_df
+        .groupby(["gameId", "playId"])
+        .agg(
+            has_offense=pd.NamedAgg(
+                column="position",
+                aggfunc=lambda x: x.isin(OFFENSIVE_POSITIONS).any()
+            ),
+            has_defense=pd.NamedAgg(
+                column="position",
+                aggfunc=lambda x: x.isin(DEFENSIVE_POSITIONS).any()
+            )
+        )
+        .query("has_offense and has_defense")
+    )
+
+    tracking_info_df = tracking_info_df.merge(
+        valid_plays.reset_index()[["gameId", "playId"]],
+        on=["gameId", "playId"],
+        how="inner"
+    )
+
+    # ---------------------------------------------------------------
+    # CANONICALIZE BALL SNAP
+    # Prefer frame 11 if it appears; otherwise use the candidate
+    # frame with the most ball_snap labels. Drop plays selecting frame 1.
+    # ---------------------------------------------------------------
+    tracking_info_df, snap_frame_audit = canonicalize_ball_snap(
+        tracking_info_df=tracking_info_df,
+        preferred_snap_frame=11,
+        exclude_frame_one=True
+    )
+
+    # Build play-level event combinations after snap normalization.
+    all_events_df = (
+        tracking_info_df
+        .loc[
+            tracking_info_df["event"].notna(),
+            ["event", "gameId", "playId"]
+        ]
+        .drop_duplicates()
+        .groupby(["gameId", "playId"])["event"]
+        .agg(", ".join)
+        .reset_index()
+    )
+
+    # Keep relevant pass-play event combinations.
+    relevant_events = [
+        "ball_snap, pass_forward",
+        "ball_snap, qb_sack",
+        "ball_snap, pass_shovel",
+        "ball_snap, qb_strip_sack"
+    ]
+
+    relevant_plays_df = all_events_df.loc[
+        all_events_df["event"].isin(relevant_events),
+        ["gameId", "playId"]
+    ]
+
+    tracking_info_df = tracking_info_df.merge(
+        relevant_plays_df,
+        on=["gameId", "playId"],
+        how="inner"
+    )
+
+    # Standardize all pass outcomes as pass_event.
+    tracking_info_df["event"] = tracking_info_df["event"].replace({
+        "pass_forward": "pass_event",
+        "qb_sack": "pass_event",
+        "pass_shovel": "pass_event",
+        "qb_strip_sack": "pass_event"
     })
 
-    # For every frameId == 1, make the event 'pre_snap'
-    tracking_info_df.loc[tracking_info_df['frameId'] == 1, 'event'] = 'pre_snap'
+    # Frame 1 is always pre-snap now because canonical-frame-1 plays
+    # were already excluded above.
+    tracking_info_df.loc[
+        tracking_info_df["frameId"] == 1,
+        "event"
+    ] = "pre_snap"
 
-    # For the last frame of every play, make the event 'end'
-    last_frames = tracking_info_df.groupby(['gameId','playId'])['frameId'].transform('max') == tracking_info_df['frameId']
-    tracking_info_df.loc[last_frames, 'event'] = 'end'
 
-    tracking_info_df['position'] = tracking_info_df['position'].apply(lambda x: x if not pd.isna(x) else 'Football')
+    # Standardize football position.
+    tracking_info_df["position"] = tracking_info_df["position"].fillna(
+        "Football"
+    )
 
-    # Remove plays with missing offense data
-    tracking_info_offense = tracking_info_df[tracking_info_df['position'].isin(['QB']) ][['gameId','playId','team']].drop_duplicates()
-    tracking_info_offense = tracking_info_df.merge(tracking_info_offense, on=['gameId','playId','team'], how='inner')
-    tracking_info_offense_counts = tracking_info_offense.groupby(['gameId','playId','team','frameId']).size().rename('count').reset_index()
-    tracking_info_offense_counts = tracking_info_offense_counts[tracking_info_offense_counts['count'] > 4]
+    # Remove plays / frames with insufficient offensive-player records.
+    tracking_info_offense = (
+        tracking_info_df
+        .loc[
+            tracking_info_df["position"].eq("QB"),
+            ["gameId", "playId", "team"]
+        ]
+        .drop_duplicates()
+    )
 
-    tracking_info_df = tracking_info_df.merge(tracking_info_offense_counts[['gameId','playId','frameId']].drop_duplicates(), 
-                                              on=['gameId','playId','frameId'], how='inner')
-    
-    tracking_info_df = tracking_info_df.drop_duplicates()
-    return tracking_info_df
+    tracking_info_offense = tracking_info_df.merge(
+        tracking_info_offense,
+        on=["gameId", "playId", "team"],
+        how="inner"
+    )
+
+    tracking_info_offense_counts = (
+        tracking_info_offense
+        .groupby(["gameId", "playId", "team", "frameId"])
+        .size()
+        .rename("count")
+        .reset_index()
+        .query("count > 4")
+    )
+
+    tracking_info_df = tracking_info_df.merge(
+        tracking_info_offense_counts[
+            ["gameId", "playId", "frameId"]
+        ].drop_duplicates(),
+        on=["gameId", "playId", "frameId"],
+        how="inner"
+    )
+
+    return tracking_info_df.drop_duplicates()

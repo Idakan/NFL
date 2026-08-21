@@ -4,6 +4,7 @@ import pandas as pd
 import numpy as np
 import datetime
 import copy
+from functools import reduce
 
 # Web requests and parsing
 import kaggle
