@@ -12,6 +12,7 @@ import copy
 
 import numpy as np
 import pandas as pd
+from matplotlib.collections import LineCollection
 
 from constants import *
 from libraries import *
@@ -284,9 +285,8 @@ def coverage_annotation(info, show_confidence=False):
 
 
 def _nearest_offense_label(
-    sample_frame,
+    offense_frame,
     defender_row,
-    offense_tracking_team,
 ):
     """Return the closest non-QB offensive player at the displayed frame.
 
@@ -294,25 +294,15 @@ def _nearest_offense_label(
     model has no dominant receiver label, so no defender is visually left
     unexplained merely because its clustering row was unavailable.
     """
-    offense = sample_frame.loc[
-        sample_frame["team"].eq(offense_tracking_team)
-        & sample_frame["position"].ne("QB")
-        & sample_frame["nflId"].notna(),
-        ["displayName", "x", "y"],
-    ].copy()
-
-    if offense.empty:
+    if offense_frame.empty:
         return None
 
     distance = np.hypot(
-        offense["x"] - defender_row["x"],
-        offense["y"] - defender_row["y"],
+        offense_frame["x"].to_numpy() - defender_row["x"],
+        offense_frame["y"].to_numpy() - defender_row["y"],
     )
 
-    nearest = offense.loc[
-        distance.idxmin(),
-        "displayName",
-    ]
+    nearest = offense_frame["displayName"].iloc[distance.argmin()]
 
     return (
         None
@@ -453,44 +443,139 @@ def _scoreboard_text(
     )
 
 
-def _draw_field(ax):
-    ax.add_patch(copy.copy(field))
-    ax.add_patch(copy.copy(endzone1))
-    ax.add_patch(copy.copy(endzone2))
+def _transform_point(x, y, orientation, play_direction):
+    if orientation == "horizontal":
+        return x * SCALE, y * SCALE
 
-    ax.set_xlim(0, FIELD_LENGTH * SCALE)
-    ax.set_ylim(0, FIELD_WIDTH * SCALE)
+    field_y = (
+        FIELD_LENGTH - x
+        if play_direction == "right"
+        else x
+    )
+    return y * SCALE, field_y * SCALE
+
+
+def _transform_vector(dx, dy, orientation, play_direction):
+    if orientation == "horizontal":
+        return dx, dy
+
+    return (
+        dy,
+        -dx if play_direction == "right" else dx,
+    )
+
+
+def _draw_field(ax, orientation="horizontal", play_direction="right"):
+    if orientation == "horizontal":
+        ax.add_patch(copy.copy(field))
+        ax.add_patch(copy.copy(endzone1))
+        ax.add_patch(copy.copy(endzone2))
+        field_width = FIELD_LENGTH
+        field_height = FIELD_WIDTH
+    else:
+        ax.add_patch(
+            patches.Rectangle(
+                (0, 0),
+                FIELD_WIDTH * SCALE,
+                FIELD_LENGTH * SCALE,
+                linewidth=0.1,
+                edgecolor="white",
+                facecolor="green",
+                zorder=0,
+            )
+        )
+        ax.add_patch(
+            patches.Rectangle(
+                (0, 0),
+                FIELD_WIDTH * SCALE,
+                10 * SCALE,
+                linewidth=0.1,
+                edgecolor="white",
+                facecolor="orange",
+                zorder=1,
+            )
+        )
+        ax.add_patch(
+            patches.Rectangle(
+                (0, (FIELD_LENGTH - 10) * SCALE),
+                FIELD_WIDTH * SCALE,
+                10 * SCALE,
+                linewidth=0.1,
+                edgecolor="white",
+                facecolor="orange",
+                zorder=1,
+            )
+        )
+        field_width = FIELD_WIDTH
+        field_height = FIELD_LENGTH
+
+    ax.set_xlim(0, field_width * SCALE)
+    ax.set_ylim(0, field_height * SCALE)
+    ax.set_aspect(
+        "auto" if orientation == "horizontal" else 0.9,
+        adjustable="box",
+    )
     ax.set_xticks([])
     ax.set_yticks([])
 
+    yard_lines = []
+    hash_marks = []
     for yard_line in range(10, FIELD_LENGTH - 9):
         if yard_line % 5 != 0:
             for hash_y in (
-                HASH_DIST * SCALE,
-                (FIELD_WIDTH - HASH_DIST) * SCALE,
+                HASH_DIST,
+                FIELD_WIDTH - HASH_DIST,
             ):
-                ax.add_patch(
-                    patches.Rectangle(
+                if orientation == "horizontal":
+                    hash_marks.append(
+                        [
+                            (yard_line * SCALE, hash_y * SCALE),
+                            (
+                                yard_line * SCALE,
+                                (hash_y + 2 / 3) * SCALE,
+                            ),
+                        ]
+                    )
+                else:
+                    _, mark_y = _transform_point(
+                        yard_line + 1 / 18,
+                        hash_y,
+                        orientation,
+                        play_direction,
+                    )
+                    hash_marks.append(
+                        [
+                            (hash_y * SCALE, mark_y),
+                            (
+                                (hash_y + 2 / 3) * SCALE,
+                                mark_y,
+                            ),
+                        ]
+                    )
+        else:
+            if orientation == "horizontal":
+                yard_lines.append(
+                    [
+                        (yard_line * SCALE, 0),
                         (
                             yard_line * SCALE,
-                            hash_y,
+                            FIELD_WIDTH * SCALE,
                         ),
-                        SCALE / 9.0,
-                        2 * SCALE / 3.0,
-                        linewidth=0.1,
-                        edgecolor="white",
-                        facecolor="white",
-                        zorder=1,
-                    )
+                    ]
                 )
-        else:
-            ax.axvline(
-                x=yard_line * SCALE,
-                linestyle="--",
-                color="white",
-                linewidth=1 * SCALE,
-                zorder=1,
-            )
+            else:
+                _, line_y = _transform_point(
+                    yard_line,
+                    0,
+                    orientation,
+                    play_direction,
+                )
+                yard_lines.append(
+                    [
+                        (0, line_y),
+                        (FIELD_WIDTH * SCALE, line_y),
+                    ]
+                )
 
         if (
             yard_line % 10 == 0
@@ -503,25 +588,62 @@ def _draw_field(ax):
                 )
             )
 
-            ax.text(
-                yard_line * SCALE,
-                0,
-                label,
-                color="white",
-                fontsize=24 * SCALE,
-                ha="center",
-                va="bottom",
-            )
+            if orientation == "horizontal":
+                label_positions = (
+                    (yard_line * SCALE, 0),
+                    (
+                        yard_line * SCALE,
+                        FIELD_WIDTH * 0.9 * SCALE,
+                    ),
+                )
+                for label_x, label_y in label_positions:
+                    ax.text(
+                        label_x,
+                        label_y,
+                        label,
+                        color="white",
+                        fontsize=24 * SCALE,
+                        ha="center",
+                        va="bottom",
+                    )
+            else:
+                _, label_y = _transform_point(
+                    yard_line,
+                    0,
+                    orientation,
+                    play_direction,
+                )
+                for label_x in (
+                    FIELD_WIDTH * 0.1 * SCALE,
+                    FIELD_WIDTH * 0.9 * SCALE,
+                ):
+                    ax.text(
+                        label_x,
+                        label_y,
+                        label,
+                        color="white",
+                        fontsize=24 * SCALE,
+                        ha="center",
+                        va="center",
+                    )
 
-            ax.text(
-                yard_line * SCALE,
-                FIELD_WIDTH * 0.9 * SCALE,
-                label,
-                color="white",
-                fontsize=24 * SCALE,
-                ha="center",
-                va="bottom",
-            )
+    ax.add_collection(
+        LineCollection(
+            hash_marks,
+            colors="white",
+            linewidths=1 * SCALE,
+            zorder=1,
+        )
+    )
+    ax.add_collection(
+        LineCollection(
+            yard_lines,
+            colors="white",
+            linestyles="dashed",
+            linewidths=1 * SCALE,
+            zorder=1,
+        )
+    )
 
 
 def draw_play(
@@ -535,13 +657,19 @@ def draw_play(
     show_coverage_labels=True,
     show_confidence=False,
     actual_coverage=None,
+    orientation="horizontal",
 ):
-    """Draw one tracking frame in the notebook's field/scoreboard layout."""
+    """Draw one frame horizontally or with the offense at the top."""
+    if orientation not in {"horizontal", "topdown"}:
+        raise ValueError(
+            "orientation must be 'horizontal' or 'topdown'."
+        )
+
     ax.cla()
 
     sample_frame = sample_play.loc[
         sample_play["frameId"].eq(frame_id)
-    ].copy()
+    ]
 
     if sample_frame.empty:
         raise ValueError(
@@ -560,6 +688,15 @@ def draw_play(
     ].iloc[0]
 
     direction = -1 if play_direction == "left" else 1
+    if orientation == "topdown":
+        width, height = fig.get_size_inches()
+        if width > height:
+            fig.set_size_inches(height, width)
+    elif fig.get_figheight() > fig.get_figwidth():
+        fig.set_size_inches(
+            fig.get_figheight(),
+            fig.get_figwidth(),
+        )
 
     snap_time_rows = sample_play.loc[
         sample_play["frameId"].eq(snap_frame)
@@ -603,8 +740,18 @@ def draw_play(
     coverage_lookup = build_coverage_lookup(
         coverage_df
     )
+    offense_frame = sample_frame.loc[
+        sample_frame["team"].eq(teams["offense_tracking_team"])
+        & sample_frame["position"].ne("QB")
+        & sample_frame["nflId"].notna(),
+        ["displayName", "x", "y"],
+    ]
 
-    _draw_field(ax)
+    _draw_field(
+        ax,
+        orientation=orientation,
+        play_direction=play_direction,
+    )
 
     play_description = _value(
         sample_play_info,
@@ -620,39 +767,60 @@ def draw_play(
             pad=12,
         )
 
-    left_endzone_team = (
-        teams["defense_team"]
-        if play_direction == "left"
-        else teams["offense_team"]
-    )
+    if orientation == "horizontal":
+        left_endzone_team = (
+            teams["defense_team"]
+            if play_direction == "left"
+            else teams["offense_team"]
+        )
 
-    right_endzone_team = (
-        teams["offense_team"]
-        if play_direction == "left"
-        else teams["defense_team"]
-    )
+        right_endzone_team = (
+            teams["offense_team"]
+            if play_direction == "left"
+            else teams["defense_team"]
+        )
 
-    ax.text(
-        5 * SCALE,
-        FIELD_WIDTH * 0.5 * SCALE,
-        left_endzone_team,
-        color="black",
-        fontsize=24 * SCALE,
-        ha="center",
-        va="center",
-        rotation=90,
-    )
+        ax.text(
+            5 * SCALE,
+            FIELD_WIDTH * 0.5 * SCALE,
+            left_endzone_team,
+            color="black",
+            fontsize=24 * SCALE,
+            ha="center",
+            va="center",
+            rotation=90,
+        )
 
-    ax.text(
-        (FIELD_LENGTH - 5) * SCALE,
-        FIELD_WIDTH * 0.5 * SCALE,
-        right_endzone_team,
-        color="black",
-        fontsize=24 * SCALE,
-        ha="center",
-        va="center",
-        rotation=-90,
-    )
+        ax.text(
+            (FIELD_LENGTH - 5) * SCALE,
+            FIELD_WIDTH * 0.5 * SCALE,
+            right_endzone_team,
+            color="black",
+            fontsize=24 * SCALE,
+            ha="center",
+            va="center",
+            rotation=-90,
+        )
+    else:
+        ax.text(
+            FIELD_WIDTH * 0.5 * SCALE,
+            (FIELD_LENGTH - 5) * SCALE,
+            teams["offense_team"],
+            color="black",
+            fontsize=24 * SCALE,
+            ha="center",
+            va="center",
+        )
+
+        ax.text(
+            FIELD_WIDTH * 0.5 * SCALE,
+            5 * SCALE,
+            teams["defense_team"],
+            color="black",
+            fontsize=24 * SCALE,
+            ha="center",
+            va="center",
+        )
 
     football = sample_frame.loc[
         sample_frame["team"].eq("football")
@@ -683,42 +851,72 @@ def draw_play(
     )
 
     if pd.notna(line_of_scrimmage):
-        ax.axvline(
-            x=line_of_scrimmage * SCALE,
-            color="black",
-            linewidth=2 * SCALE,
-            zorder=2,
+        los_x, los_y = _transform_point(
+            line_of_scrimmage,
+            0,
+            orientation,
+            play_direction,
         )
+        if orientation == "horizontal":
+            ax.axvline(
+                x=los_x,
+                color="black",
+                linewidth=2 * SCALE,
+                zorder=2,
+            )
+        else:
+            ax.axhline(
+                y=los_y,
+                color="black",
+                linewidth=2 * SCALE,
+                zorder=2,
+            )
 
     if (
         pd.notna(line_of_scrimmage)
         and pd.notna(yards_to_go)
     ):
-        ax.axvline(
-            x=(
-                line_of_scrimmage
-                + direction * float(yards_to_go)
-            ) * SCALE,
-            color="yellow",
-            linewidth=2 * SCALE,
-            zorder=2,
+        first_down_x, first_down_y = _transform_point(
+            line_of_scrimmage + direction * float(yards_to_go),
+            0,
+            orientation,
+            play_direction,
         )
+        if orientation == "horizontal":
+            ax.axvline(
+                x=first_down_x,
+                color="yellow",
+                linewidth=2 * SCALE,
+                zorder=2,
+            )
+        else:
+            ax.axhline(
+                y=first_down_y,
+                color="yellow",
+                linewidth=2 * SCALE,
+                zorder=2,
+            )
 
-    scoreboard_x = (
-        0
-        if play_direction == "right"
-        else (FIELD_LENGTH - 10) * SCALE
-    )
-
-    scoreboard_alignment = (
-        "left"
-        if play_direction == "right"
-        else "right"
-    )
+    if orientation == "horizontal":
+        scoreboard_x = (
+            0
+            if play_direction == "right"
+            else (FIELD_LENGTH - 10) * SCALE
+        )
+        scoreboard_y = FIELD_WIDTH * SCALE
+        scoreboard_alignment = (
+            "left"
+            if play_direction == "right"
+            else "right"
+        )
+    else:
+        scoreboard_x = 0
+        scoreboard_y = FIELD_LENGTH * SCALE
+        scoreboard_alignment = "left"
 
     ax.text(
         scoreboard_x,
-        FIELD_WIDTH * SCALE,
+        scoreboard_y,
         _scoreboard_text(
             sample_play_info=sample_play_info,
             teams=teams,
@@ -743,8 +941,12 @@ def draw_play(
     )
 
     for _, entry in sample_frame.iterrows():
-        x_pos = entry["x"] * SCALE
-        y_pos = entry["y"] * SCALE
+        x_pos, y_pos = _transform_point(
+            entry["x"],
+            entry["y"],
+            orientation,
+            play_direction,
+        )
 
         nfl_id = entry["nflId"]
         jersey_number = entry.get(
@@ -752,7 +954,7 @@ def draw_play(
             np.nan,
         )
 
-        orientation = entry.get("o", np.nan)
+        player_orientation = entry.get("o", np.nan)
         player_direction = entry.get("dir", np.nan)
 
         if (
@@ -760,11 +962,18 @@ def draw_play(
             or pd.isna(nfl_id)
             or pd.isna(jersey_number)
         ):
-            angle = (
-                0
-                if pd.isna(orientation)
-                else orientation - 90
-            )
+            angle = 0
+            if pd.notna(player_orientation):
+                if orientation == "horizontal":
+                    angle = player_orientation - 90
+                else:
+                    dx, dy = _transform_vector(
+                        np.cos(np.radians(90 - player_orientation)),
+                        np.sin(np.radians(90 - player_orientation)),
+                        orientation,
+                        play_direction,
+                    )
+                    angle = np.degrees(np.arctan2(dy, dx))
 
             ax.add_patch(
                 patches.Ellipse(
@@ -853,16 +1062,19 @@ def draw_play(
                 )
             )
 
-        if pd.notna(orientation):
+        if pd.notna(player_orientation):
             cone_length = 4 * SCALE
             cone_width = 2.4 * SCALE
 
-            dx = cone_length * np.cos(
-                np.radians(90 - orientation)
-            )
-
-            dy = cone_length * np.sin(
-                np.radians(90 - orientation)
+            dx, dy = _transform_vector(
+                cone_length * np.cos(
+                    np.radians(90 - player_orientation)
+                ),
+                cone_length * np.sin(
+                    np.radians(90 - player_orientation)
+                ),
+                orientation,
+                play_direction,
             )
 
             ax.add_patch(
@@ -886,11 +1098,15 @@ def draw_play(
             ax.arrow(
                 x_pos,
                 y_pos,
-                2 * SCALE * np.cos(
-                    np.radians(90 - player_direction)
-                ),
-                2 * SCALE * np.sin(
-                    np.radians(90 - player_direction)
+                *_transform_vector(
+                    2 * SCALE * np.cos(
+                        np.radians(90 - player_direction)
+                    ),
+                    2 * SCALE * np.sin(
+                        np.radians(90 - player_direction)
+                    ),
+                    orientation,
+                    play_direction,
                 ),
                 head_width=0.5 * SCALE,
                 head_length=0.5 * SCALE,
@@ -925,11 +1141,8 @@ def draw_play(
             # proximity only.
             if annotation is None:
                 nearest = _nearest_offense_label(
-                    sample_frame=sample_frame,
+                    offense_frame=offense_frame,
                     defender_row=entry,
-                    offense_tracking_team=teams[
-                        "offense_tracking_team"
-                    ],
                 )
 
                 annotation = (
@@ -939,8 +1152,12 @@ def draw_play(
                 )
 
             ax.text(
-                x_pos + (5 * SCALE * -direction),
-                y_pos,
+                *_transform_point(
+                    entry["x"] + (5 * -direction),
+                    entry["y"],
+                    orientation,
+                    play_direction,
+                ),
                 annotation,
                 color="black",
                 fontsize=6 * SCALE,
@@ -988,3 +1205,8 @@ def draw_play(
     return copy.deepcopy(
         FigureCanvasAgg(fig)
     )
+
+
+def update_animation_frame(i, frames, image_artist, canvas):
+    image_artist.set_data(frames[i])
+    canvas.draw_idle()
