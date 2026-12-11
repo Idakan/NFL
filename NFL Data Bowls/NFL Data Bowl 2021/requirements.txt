@@ -1,0 +1,9 @@
+ipykernel
+ipympl
+ipywidgets
+numpy
+pandas
+matplotlib
+seaborn
+scikit-learn
+xgboost
