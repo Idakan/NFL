@@ -21,8 +21,11 @@ import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import seaborn as sns
 from matplotlib.animation import FuncAnimation
-from matplotlib.backends.backend_agg import FigureCanvasAgg, FigureCanvasBase
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.offsetbox import AnnotationBbox, OffsetImage
+
+from functools import reduce
+
 
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
